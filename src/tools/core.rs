@@ -1,6 +1,8 @@
 use crate::prelude::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
 
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+const MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const V9_ACCEPT: &str = "application/json; version=9";
@@ -15,6 +17,60 @@ fn file_too_large(size: String) -> Error {
     Error::new(format!(
         "file is {size} bytes, over the {MAX_FILE_BYTES} byte limit for as_file; use get_document for the OCR text or find_document_pages to locate text"
     ))
+}
+
+fn upload_schema(mut fields: Vec<(&'static str, S)>) -> S {
+    fields.extend([
+        ("title", string().optional()),
+        ("correspondent", number().optional()),
+        ("document_type", number().optional()),
+        ("storage_path", number().optional()),
+        ("tags", array(number()).optional()),
+        ("archive_serial_number", number().optional()),
+        (
+            "created",
+            string().optional().describe(r#"Created date (YYYY-MM-DD)"#),
+        ),
+    ]);
+    object(fields)
+}
+
+async fn post_document(ctx: Ctx, a: Args, mut form: Form) -> Result<Reply> {
+    if let Some(v) = a.str("title") {
+        form = form.text("title", v);
+    }
+    for key in [
+        "correspondent",
+        "document_type",
+        "storage_path",
+        "archive_serial_number",
+    ] {
+        if a.has(key) {
+            form = form.text(key, a.num_str(key));
+        }
+    }
+    if let Some(v) = a.str("created") {
+        form = form.text("created", v);
+    }
+    for tag in a.array("tags").into_iter().flatten() {
+        form = form.text("tags", js::to_js_string(tag));
+    }
+    let res = ctx
+        .client
+        .upload("/api/documents/post_document/", form, "POST")
+        .await?;
+    if !res.ok() {
+        return Err(Error::new(format!(
+            "{}: {}",
+            res.status(),
+            res.text().await?
+        )));
+    }
+    let location = res.header("location");
+    Ok(ok(match res.json().await {
+        Ok(v) => v,
+        Err(_) => json!({"status": "accepted", "task": location}),
+    }))
 }
 
 pub fn register(r: &mut Registry) {
@@ -263,22 +319,10 @@ pub fn register(r: &mut Registry) {
     r.tool(
         "upload_document",
         r#"Upload a document from a local file path"#,
-        object(vec![
-            (
-                "file_path",
-                string().describe(r#"Absolute path to the file on disk"#),
-            ),
-            ("title", string().optional()),
-            ("correspondent", number().optional()),
-            ("document_type", number().optional()),
-            ("storage_path", number().optional()),
-            ("tags", array(number()).optional()),
-            ("archive_serial_number", number().optional()),
-            (
-                "created",
-                string().optional().describe(r#"Created date (YYYY-MM-DD)"#),
-            ),
-        ]),
+        upload_schema(vec![(
+            "file_path",
+            string().describe(r#"Absolute path to the file on disk"#),
+        )]),
         |ctx, a| async move {
             let path = a.req("file_path");
             let filename = path
@@ -286,42 +330,40 @@ pub fn register(r: &mut Registry) {
                 .next()
                 .filter(|s| !s.is_empty())
                 .unwrap_or("document");
-            let mut form = Form::new().file("document", path, filename);
-            if let Some(v) = a.str("title") {
-                form = form.text("title", v);
+            let form = Form::new().file("document", path, filename);
+            post_document(ctx, a, form).await
+        },
+    );
+
+    r.tool(
+        "upload_document_base64",
+        "Upload a new document directly from base64 bytes (max 64 MiB decoded). Returns a consumption task ID. Check list_tasks for completion.",
+        upload_schema(vec![
+            ("filename", string().describe("File name with extension, without a directory path")),
+            ("content_base64", string().describe("Standard padded base64 of the file bytes, without a data URL prefix or whitespace")),
+        ]),
+        |ctx, mut a| async move {
+            let filename = a.req("filename");
+            if filename.trim().is_empty() || matches!(filename, "." | "..")
+                || filename.contains(['/', '\\', '"']) || filename.chars().any(char::is_control)
+            {
+                return Err(Error::new("Expected a plain filename without a path or control characters"));
             }
-            for key in [
-                "correspondent",
-                "document_type",
-                "storage_path",
-                "archive_serial_number",
-            ] {
-                if a.has(key) {
-                    form = form.text(key, a.num_str(key));
-                }
+            let encoded = a.req("content_base64");
+            if encoded.len() > MAX_UPLOAD_BYTES.div_ceil(3) * 4 {
+                return Err(Error::new("Document exceeds the 64 MiB upload limit"));
             }
-            if let Some(v) = a.str("created") {
-                form = form.text("created", v);
+            let data = STANDARD.decode(encoded).map_err(|_| Error::new("Invalid content_base64"))?;
+            if data.is_empty() {
+                return Err(Error::new("Document cannot be empty"));
             }
-            for tag in a.array("tags").into_iter().flatten() {
-                form = form.text("tags", js::to_js_string(tag));
+            if data.len() > MAX_UPLOAD_BYTES {
+                return Err(Error::new("Document exceeds the 64 MiB upload limit"));
             }
-            let res = ctx
-                .client
-                .upload("/api/documents/post_document/", form, "POST")
-                .await?;
-            if !res.ok() {
-                return Err(Error::new(format!(
-                    "{}: {}",
-                    res.status(),
-                    res.text().await?
-                )));
-            }
-            let location = res.header("location");
-            Ok(ok(match res.json().await {
-                Ok(v) => v,
-                Err(_) => json!({"status": "accepted", "task": location}),
-            }))
+            let form = Form::new().bytes("document", data, filename, "application/octet-stream");
+            // Release the encoded copy before sending the multipart request.
+            a.0.remove("content_base64");
+            post_document(ctx, a, form).await
         },
     );
 

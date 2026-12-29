@@ -339,6 +339,7 @@ async fn local_file_tools_are_not_listed_over_http() {
         .collect();
     assert!(names.contains(&"get_status"));
     assert!(names.contains(&"list_documents"));
+    assert!(names.contains(&"upload_document_base64"));
     for tool in paperless_mcp::annotations::LOCAL_FILE_TOOLS {
         assert!(!names.contains(&tool), "{tool}");
     }
@@ -429,4 +430,59 @@ async fn hosts_outside_the_allowlist_are_blocked() {
         .await
         .unwrap();
     assert_eq!(ok.status().as_u16(), 200);
+}
+
+#[tokio::test]
+async fn direct_upload_over_http_forwards_binary_and_metadata_with_session_token() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let live = start(&[("PAPERLESS_DISABLED_TOOLS", "upload_from_url")]).await;
+    let sid = live.initialize("alice").await;
+    live.env
+        .mock_json(
+            "POST",
+            "/api/documents/post_document/",
+            200,
+            json!("task-123"),
+        )
+        .await;
+    // Exercise the full file limit through both HTTP body readers.
+    let mut bytes = vec![0xff; 64 * 1024 * 1024];
+    bytes[..6].copy_from_slice(b"%PDF-\0");
+    let res = live
+        .post(
+            &json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"upload_document_base64","arguments":{
+            "filename":"receipt.pdf","content_base64":STANDARD.encode(&bytes),
+            "title":"Receipt","tags":[4,9]}}}),
+            Some("alice"),
+            Some(&sid),
+        )
+        .await;
+    assert_eq!(res.status, 200);
+    assert!(res.body["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("task-123"));
+    let requests = live.env.server.received_requests().await.unwrap();
+    let upload = requests
+        .iter()
+        .find(|r| r.url.path() == "/api/documents/post_document/")
+        .unwrap();
+    assert_eq!(upload.headers["authorization"], "Token alice");
+    let start = upload
+        .body
+        .windows(6)
+        .position(|b| b == b"%PDF-\0")
+        .unwrap();
+    assert!(upload.body[start..].starts_with(&bytes));
+    let header = std::str::from_utf8(&upload.body[..start]).unwrap();
+    assert!(header.contains(r#"name="document"; filename="receipt.pdf""#));
+    let fields = std::str::from_utf8(&upload.body[start + bytes.len()..]).unwrap();
+    for field in [
+        "title\"\r\n\r\nReceipt",
+        "tags\"\r\n\r\n4",
+        "tags\"\r\n\r\n9",
+    ] {
+        assert!(fields.contains(field));
+    }
 }

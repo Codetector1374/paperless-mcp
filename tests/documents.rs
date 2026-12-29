@@ -767,3 +767,43 @@ async fn extract_document_pages_refuses_encrypted_pdfs_like_pdf_lib() {
     );
     assert!(!output.exists());
 }
+
+#[tokio::test]
+async fn direct_upload_validates_input_before_contacting_paperless() {
+    let env = Env::new().await;
+    for (filename, content) in [
+        ("../file.pdf", "YQ=="),
+        ("dir\\file.pdf", "YQ=="),
+        ("bad\r\nname", "YQ=="),
+        ("file.pdf", ""),
+        ("file.pdf", "bad!"),
+        ("file.pdf", "data:application/pdf;base64,YQ=="),
+    ] {
+        let result = env
+            .call(
+                "upload_document_base64",
+                json!({"filename": filename, "content_base64": content}),
+            )
+            .await;
+        assert!(result.is_error);
+    }
+    let oversized = STANDARD.encode(vec![0; 64 * 1024 * 1024 + 1]);
+    let result = env
+        .call(
+            "upload_document_base64",
+            json!({"filename":"big.pdf","content_base64":oversized}),
+        )
+        .await;
+    assert!(result.is_error && result.text.contains("64 MiB"));
+    assert!(env.requests().await.is_empty());
+
+    env.mock_text("POST", "/api/documents/post_document/", 400, "Rejected")
+        .await;
+    let result = env
+        .call(
+            "upload_document_base64",
+            json!({"filename":"file.pdf","content_base64":"YQ=="}),
+        )
+        .await;
+    assert!(result.is_error && result.text.contains("Rejected"));
+}

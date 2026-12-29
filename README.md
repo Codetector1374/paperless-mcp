@@ -6,7 +6,7 @@
 
 **Website:** <https://orellbuehler.github.io/paperless-mcp/> · [Install with npx or cargo](#install) · [Why Rust](#why-rust)
 
-Connect AI agents to [Paperless-ngx](https://docs.paperless-ngx.com/). This [Model Context Protocol](https://modelcontextprotocol.io/) server exposes the Paperless-ngx REST API as 135 tools, so assistants like Claude can search, upload, tag, and organize your documents — with optional semantic search over your whole archive using local vector embeddings.
+Connect AI agents to [Paperless-ngx](https://docs.paperless-ngx.com/). This [Model Context Protocol](https://modelcontextprotocol.io/) server exposes the Paperless-ngx REST API as 136 tools, so assistants like Claude can search, upload, tag, and organize your documents — with optional semantic search over your whole archive using local vector embeddings.
 
 Works with any MCP client: Claude Code, Claude Desktop, [Ontheia](https://ontheia.ai), or your own agent.
 
@@ -189,7 +189,7 @@ Version 1.10 is a Rust rewrite (see [Why Rust](#why-rust) for what it saves). To
 | Category            | Tools                                                                                                                                                                                                 |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Search              | `search_documents`, `search_autocomplete`                                                                                                                                                             |
-| Documents           | `list_documents`, `get_document`, `get_documents`, `download_document`, `update_document`, `delete_document`, `upload_document`                                                                       |
+| Documents           | `list_documents`, `get_document`, `get_documents`, `download_document`, `update_document`, `delete_document`, `upload_document`, `upload_document_base64`                                                                       |
 | Document details    | `get_document_metadata`, `get_document_suggestions`, `get_document_notes`, `add_document_note`, `delete_document_note`, `get_document_history`, `get_document_thumbnail`                              |
 | Bulk operations     | `bulk_edit_documents`, `bulk_set_object_permissions`, `get_next_asn`, `get_selection_data`, `bulk_download_documents`                                                                                 |
 | Storage path tools  | `test_storage_path`                                                                                                                                                                                   |
@@ -378,10 +378,15 @@ restricted compared to stdio:
 
 - The tools that read or write local files (`upload_document`,
   `upload_document_version`, `bulk_download_documents`, `extract_document_pages`)
-  are not registered. Use `upload_from_url` to add documents.
+  are not registered. Use `upload_document_base64` to upload directly from a client
+  that can encode files, or `upload_from_url` for a remote URL.
+- `upload_document_base64` takes a plain `filename` and `content_base64` (standard
+  padded base64, no whitespace or data URL prefix, up to 64 MiB decoded). It accepts
+  the same optional metadata as `upload_document`. Check the returned task ID with
+  `list_tasks` to confirm import. Client message limits may be smaller.
 - `upload_from_url` refuses URLs that point at private, loopback or link-local
   addresses, so it cannot be used to reach services on the server's network.
-- Request bodies are limited to 4 MB. At most 1000 sessions are kept; idle ones
+- Request bodies are limited to 4 MiB during initialization and 88 MiB in a session. At most 1000 sessions are kept; idle ones
   expire after 24 hours and the least recently used is dropped when the limit is
   reached (clients re-initialize transparently).
 
