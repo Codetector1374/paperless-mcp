@@ -17,7 +17,7 @@ const TABLE: &[(&str, bool, bool, bool, bool)] = &[
     ("update_document", false, true, true, false),
     ("delete_document", false, true, true, false),
     ("upload_document", false, false, false, false),
-    ("create_upload_link", false, false, false, false),
+    ("authorize_upload", false, false, false, false),
     ("get_document_metadata", true, false, true, false),
     ("get_document_suggestions", true, false, true, false),
     ("get_document_notes", true, false, true, false),

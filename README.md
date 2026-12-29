@@ -189,7 +189,7 @@ Version 1.10 is a Rust rewrite (see [Why Rust](#why-rust) for what it saves). To
 | Category            | Tools                                                                                                                                                                                                 |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Search              | `search_documents`, `search_autocomplete`                                                                                                                                                             |
-| Documents           | `list_documents`, `get_document`, `get_documents`, `download_document`, `update_document`, `delete_document`, `upload_document`, `create_upload_link`                                                                       |
+| Documents           | `list_documents`, `get_document`, `get_documents`, `download_document`, `update_document`, `delete_document`, `upload_document`, `authorize_upload`                                                                       |
 | Document details    | `get_document_metadata`, `get_document_suggestions`, `get_document_notes`, `add_document_note`, `delete_document_note`, `get_document_history`, `get_document_thumbnail`                              |
 | Bulk operations     | `bulk_edit_documents`, `bulk_set_object_permissions`, `get_next_asn`, `get_selection_data`, `bulk_download_documents`                                                                                 |
 | Storage path tools  | `test_storage_path`                                                                                                                                                                                   |
@@ -381,17 +381,22 @@ restricted compared to stdio:
   are not registered. To send a local file from an agent with HTTP access, set
   `MCP_PUBLIC_URL` to the server's HTTPS origin (HTTP is allowed on localhost)
   and route `POST /upload/*` to the same server as `/mcp`.
-- Call `create_upload_link` with a plain `filename` and the optional metadata
-  supported by `upload_document`. POST the raw file to the returned `upload_url`
-  with `Content-Type: application/octet-stream`. The link authorizes one document
-  up to 64 MiB under the caller's account. No Paperless or MCP token is needed on
-  this request. A 202 response contains the Paperless task result. Use `list_tasks`
-  to verify import before retrying an uncertain submission.
-- Treat the URL as a secret. Redact upload paths in proxy logs. A link expires
-  after 10 minutes, on server restart, or on OAuth grant revocation. The first
-  binary POST consumes it even if the transfer fails. Links are held in memory,
-  so deployments with multiple replicas need routing to the issuing instance.
-  Disable the tool with `PAPERLESS_DISABLED_TOOLS=create_upload_link`.
+- Compute the file's SHA-256 locally. Call `authorize_upload` with a plain
+  `filename`, the 64-character hexadecimal `sha256`, the exact `size` in bytes
+  (1 byte to 64 MiB), and an optional `metadata` object with the filing fields
+  supported by `upload_document`. The response includes a non-secret `upload_id`
+  and `upload_url`. Anyone with the ID and the exact file can submit it once
+  under the caller's account. The POST cannot override the filename or metadata.
+- Send raw bytes without credentials, for example
+  `curl --fail-with-body -H 'Content-Type: application/octet-stream' --data-binary @receipt.pdf "$upload_url"`.
+  A size or digest mismatch returns 422 and leaves the authorization usable.
+  The first verified POST consumes the ID before forwarding to Paperless.
+  A 202 response contains the Paperless task result. Check `list_tasks` to
+  verify import before retrying an uncertain submission.
+- Authorizations expire after 10 minutes, on server restart, or on OAuth grant
+  revocation. They are held in memory, so deployments with multiple replicas
+  need routing to the issuing instance. Disable the tool with
+  `PAPERLESS_DISABLED_TOOLS=authorize_upload`.
 - `upload_from_url` refuses URLs that point at private, loopback or link-local
   addresses, so it cannot be used to reach services on the server's network.
 - MCP JSON request bodies are limited to 4 MiB. At most 1000 sessions are kept; idle ones

@@ -2184,7 +2184,7 @@ fn reads_the_key_and_data_directory_from_the_environment() {
 }
 
 #[tokio::test]
-async fn upload_link_honors_the_issuing_oauth_grant() {
+async fn upload_authorization_honors_the_issuing_oauth_grant() {
     let ctx = Ctx::with_env(
         common::Env::with(&[
             ("MCP_TRANSPORT", "http"),
@@ -2208,7 +2208,7 @@ async fn upload_link_honors_the_issuing_oauth_grant() {
     )
     .await;
     let link = || async {
-        let reply=mcp_post(&ctx.http,&ctx.base,&headers,r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create_upload_link","arguments":{"filename":"file.pdf"}}}"#).await;
+        let reply=mcp_post(&ctx.http,&ctx.base,&headers,r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"authorize_upload","arguments":{"filename":"file.pdf","size":4,"sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}}}"#).await;
         let message = reply
             .body
             .lines()

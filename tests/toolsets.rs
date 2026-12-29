@@ -131,7 +131,7 @@ fn local_file_tools_cover_every_tool_that_reads_or_writes_the_local_disk() {
 async fn classifies_every_registered_tool_and_has_no_stale_entries() {
     let conn = connect(&[]).await;
     let mut expected = sorted_known();
-    expected.retain(|n| n != "create_upload_link");
+    expected.retain(|n| n != "authorize_upload");
     assert_eq!(conn.names, expected);
     for tool in &conn.built.tools {
         let expected = annotations::lookup(&tool.name).unwrap_or_else(|| panic!("{}", tool.name));
@@ -510,29 +510,43 @@ fn logs_every_tool_for_the_api_contract_check() {
 }
 
 #[tokio::test]
-async fn upload_link_requires_http_a_trusted_origin_and_write_access() {
+async fn upload_authorization_requires_http_a_trusted_origin_and_write_access() {
     let settings = [
         ("MCP_TRANSPORT", "http"),
         ("MCP_PUBLIC_URL", "https://mcp.example.org"),
     ];
     let conn = connect(&settings).await;
-    assert!(conn.has("create_upload_link"));
+    assert!(conn.has("authorize_upload"));
+    assert!(!conn.has("create_upload_link"));
     assert!(!conn.has("upload_document_base64"));
     for filename in ["", "../a", "x\\a", "x\r\ny"] {
         assert!(
             conn.env
-                .call("create_upload_link", json!({"filename":filename}))
+                .call(
+                    "authorize_upload",
+                    json!({"filename":filename,"size":1,"sha256":"f".repeat(64)})
+                )
                 .await
                 .is_error
         );
     }
+    for args in [
+        json!({"filename":"file.pdf"}),
+        json!({"filename":"file.pdf","size":1,"sha256":"f".repeat(63)}),
+        json!({"filename":"file.pdf","size":1,"sha256":"g".repeat(64)}),
+        json!({"filename":"file.pdf","size":0,"sha256":"f".repeat(64)}),
+        json!({"filename":"file.pdf","size":1.5,"sha256":"f".repeat(64)}),
+        json!({"filename":"file.pdf","size":67108865,"sha256":"f".repeat(64)}),
+    ] {
+        assert!(conn.env.call("authorize_upload", args).await.is_error);
+    }
     for extra in [
         ("MCP_TRANSPORT", "stdio"),
         ("PAPERLESS_READ_ONLY", "true"),
-        ("PAPERLESS_DISABLED_TOOLS", "create_upload_link"),
+        ("PAPERLESS_DISABLED_TOOLS", "authorize_upload"),
         ("MCP_PUBLIC_URL", "http://insecure.example.org"),
     ] {
         let conn = connect(&[settings[0], settings[1], extra]).await;
-        assert!(!conn.has("create_upload_link"));
+        assert!(!conn.has("authorize_upload"));
     }
 }

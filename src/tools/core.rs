@@ -338,9 +338,14 @@ pub fn register(r: &mut Registry) {
 
     if r.ctx.config.is_http() && r.ctx.config.upload_origin.is_some() {
         r.tool(
-            "create_upload_link",
-            "Create a private single-use upload URL for a local document. POST the raw file bytes to upload_url with Content-Type: application/octet-stream within 10 minutes (64 MiB max). No authentication header, multipart encoding or base64. Do not share or log the URL. Check the returned task with list_tasks before retrying.",
-            upload_schema(vec![("filename", string().describe("Plain filename with extension, without a directory path"))]),
+            "authorize_upload",
+            "Authorize one exact local file for upload. Compute the file's SHA-256 and byte count locally. POST the raw bytes to the returned non-secret upload_url with Content-Type: application/octet-stream and no credentials. A mismatch (422) can be retried within 10 minutes. Check the returned Paperless task ID with list_tasks.",
+            object(vec![
+                ("filename", string().describe("Plain filename with extension, without a directory path")),
+                ("sha256", string().regex("^[0-9a-fA-F]{64}$", |s| s.len()==64 && s.bytes().all(|b|b.is_ascii_hexdigit())).describe("SHA-256 of the raw file as 64 hexadecimal characters")),
+                ("size", int().min(1).max(crate::uploads::MAX_BYTES as f64).describe("Exact file size in bytes, up to 64 MiB")),
+                ("metadata", upload_schema(vec![]).optional()),
+            ]),
             |ctx, a| async move { ctx.uploads.issue(&ctx, a) },
         );
     }

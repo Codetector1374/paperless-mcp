@@ -1,4 +1,4 @@
-//! Short-lived, write-only capabilities. No link or file data is persisted.
+//! Single-use authorizations for exact file contents. Only verified bytes reach Paperless.
 use crate::http::json_error;
 use crate::oauth::OAuth;
 use crate::prelude::*;
@@ -12,19 +12,22 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
 use tokio::time::{timeout, Duration, Instant};
 
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 64 * 1024 * 1024;
 const TTL: Duration = Duration::from_secs(600);
-type Key = [u8; 32];
+type UploadId = [u8; 16];
 
 struct Ticket {
     client: PaperlessClient,
     grant: Option<String>,
-    args: Args,
+    filename: String,
+    metadata: Args,
+    size: usize,
+    digest: [u8; 32],
     expires: Instant,
 }
 
 pub struct Uploads {
-    pending: Mutex<HashMap<Key, Ticket>>,
+    pending: Mutex<HashMap<UploadId, Ticket>>,
     transfers: Semaphore,
 }
 
@@ -55,11 +58,21 @@ impl Uploads {
                 "Expected a plain filename without a path or control characters",
             ));
         }
-        if serde_json::to_vec(args.map()).unwrap_or_default().len() > 16 * 1024 {
+        let size = args.num("size") as usize;
+        let mut digest = [0u8; 32];
+        hex::decode_to_slice(args.req("sha256"), &mut digest)
+            .map_err(|_| Error::new("Expected a hexadecimal SHA-256 digest"))?;
+        let metadata = Args(
+            args.get("metadata")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
+        );
+        if serde_json::to_vec(metadata.map()).unwrap_or_default().len() > 16 * 1024 {
             return Err(Error::new("Upload metadata exceeds 16 KiB"));
         }
-        let secret = hex::encode(rand::random::<Key>());
-        let key: Key = Sha256::digest(secret.as_bytes()).into();
+        let key = rand::random::<UploadId>();
+        let id = hex::encode(key);
         let expires = Instant::now() + TTL;
         let mut pending = self.pending.lock().unwrap();
         if pending.len() >= 512
@@ -70,7 +83,7 @@ impl Uploads {
                 >= 16
         {
             return Err(Error::new(
-                "Too many unused upload links. Use an existing link or wait for expiry.",
+                "Too many pending uploads. Complete one or wait for expiry.",
             ));
         }
         pending.insert(
@@ -78,7 +91,10 @@ impl Uploads {
             Ticket {
                 client: ctx.client.clone(),
                 grant: ctx.grant.clone(),
-                args,
+                filename: filename.to_owned(),
+                metadata,
+                size,
+                digest,
                 expires,
             },
         );
@@ -89,11 +105,15 @@ impl Uploads {
                 store.pending.lock().unwrap().remove(&key);
             }
         });
-        Ok(
-            json!({"upload_url":format!("{origin}/upload/{secret}"),"method":"POST",
-            "headers":{"Content-Type":"application/octet-stream"},"body":"raw file bytes",
-            "expires_in_seconds":TTL.as_secs(),"max_bytes":MAX_BYTES}),
-        )
+        Ok(json!({
+            "upload_id": id,
+            "upload_url": format!("{origin}/upload/{id}"),
+            "method": "POST",
+            "headers": {"Content-Type": "application/octet-stream"},
+            "body": "raw file bytes",
+            "expires_in_seconds": TTL.as_secs(),
+            "max_bytes": MAX_BYTES
+        }))
     }
 
     pub(crate) async fn redeem(&self, req: Request<Body>, oauth: Option<&OAuth>) -> Response<Body> {
@@ -123,29 +143,37 @@ impl Uploads {
                 "POST raw bytes with Content-Type: application/octet-stream",
             );
         }
-        let secret = req
+        let gone = || json_error(410, "Invalid, expired or already used upload ID");
+        let mismatch = || json_error(422, "File does not match the authorized size and SHA-256");
+        let id = req
             .uri()
             .path()
             .strip_prefix("/upload/")
             .unwrap_or_default();
-        let key: Key = Sha256::digest(secret.as_bytes()).into();
-        let Ok(_permit) = self.transfers.try_acquire() else {
-            return json_error(503, "Uploads busy. Try again shortly.");
-        };
-        // Claim before reading any bytes so concurrent requests cannot both submit.
-        let ticket = self.pending.lock().unwrap().remove(&key);
-        let Some(ticket) = ticket.filter(|t| t.expires > Instant::now()) else {
-            return json_error(410, "Invalid, expired or already used upload link");
+        let mut key = UploadId::default();
+        if hex::decode_to_slice(id, &mut key).is_err() {
+            return gone();
+        }
+        // Keep the authorization available while receiving untrusted bytes.
+        // A failed transfer or mismatch must not prevent a subsequent valid POST.
+        let (size, digest, grant) = {
+            let pending = self.pending.lock().unwrap();
+            let Some(t) = pending.get(&key).filter(|t| t.expires > Instant::now()) else {
+                return gone();
+            };
+            (t.size, t.digest, t.grant.clone())
         };
         let valid = || {
-            ticket
-                .grant
+            grant
                 .as_ref()
                 .is_none_or(|g| oauth.is_some_and(|o| o.grant_active(g)))
         };
         if !valid() {
-            return json_error(410, "Authorization expired");
+            return gone();
         }
+        let Ok(_permit) = self.transfers.try_acquire() else {
+            return json_error(503, "Uploads busy. Try again shortly.");
+        };
         let length = req
             .headers()
             .get(header::CONTENT_LENGTH)
@@ -153,38 +181,52 @@ impl Uploads {
         if length.is_some_and(|n| n > MAX_BYTES as u64) {
             return json_error(413, "Document exceeds 64 MiB");
         }
+        if length.is_some_and(|n| n != size as u64) {
+            return mismatch();
+        }
         let mut body = req.into_body();
         let read = async {
             let mut bytes = Vec::with_capacity(length.unwrap_or(0) as usize);
+            let mut hash = Sha256::new();
             while let Some(frame) = body.frame().await {
                 let frame = frame.map_err(|_| json_error(400, "Incomplete upload"))?;
                 if let Ok(chunk) = frame.into_data() {
                     if chunk.len() > MAX_BYTES - bytes.len() {
                         return Err(json_error(413, "Document exceeds 64 MiB"));
                     }
+                    if chunk.len() > size - bytes.len() {
+                        return Err(mismatch());
+                    }
+                    hash.update(&chunk);
                     bytes.extend_from_slice(&chunk);
                 }
+            }
+            if bytes.len() != size || <[u8; 32]>::from(hash.finalize()) != digest {
+                return Err(mismatch());
             }
             Ok(bytes)
         };
         let bytes = match timeout(Duration::from_secs(300), read).await {
-            Ok(Ok(bytes)) if bytes.is_empty() => {
-                return json_error(400, "Document cannot be empty")
-            }
             Ok(Ok(bytes)) => bytes,
             Ok(Err(error)) => return error,
             Err(_) => return json_error(408, "Upload timed out"),
         };
         if !valid() {
-            return json_error(410, "Authorization expired");
+            return gone();
         }
+        // Atomically claim after verification and before submitting. Even if the
+        // upstream response is lost, a replay must not create a duplicate.
+        let ticket = self.pending.lock().unwrap().remove(&key);
+        let Some(ticket) = ticket.filter(|t| t.expires > Instant::now()) else {
+            return gone();
+        };
         let form = Form::new().bytes(
             "document",
             bytes,
-            ticket.args.req("filename"),
+            &ticket.filename,
             "application/octet-stream",
         );
-        let submit = post_document(&ticket.client, ticket.args, form);
+        let submit = post_document(&ticket.client, ticket.metadata, form);
         match timeout(Duration::from_secs(120), submit).await {
             Ok(Ok(value)) => Response::builder()
                 .status(202)
