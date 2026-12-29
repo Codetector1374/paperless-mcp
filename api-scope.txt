@@ -45,6 +45,7 @@ PATCH /api/workflow_triggers/{id}/
 POST /api/embed
 
 [no api calls]
+create_upload_link
 embedding_status
 
 [spec gaps]

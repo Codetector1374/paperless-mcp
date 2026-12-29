@@ -34,6 +34,7 @@ fn shared(pairs: &[(&str, &str)], data_dir: &std::path::Path) -> Arc<Shared> {
         ClientOptions::default(),
     ));
     Arc::new(Shared {
+        uploads: Default::default(),
         config,
         pool,
         embeddings,

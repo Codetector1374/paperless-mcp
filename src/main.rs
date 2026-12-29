@@ -45,6 +45,7 @@ async fn main() {
         },
     ));
     let shared = Arc::new(Shared {
+        uploads: Default::default(),
         config: config.clone(),
         pool: pool.clone(),
         embeddings,

@@ -49,6 +49,7 @@ impl Env {
             },
         ));
         let shared = Arc::new(Shared {
+            uploads: Default::default(),
             config: config.clone(),
             pool,
             embeddings: None,

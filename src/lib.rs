@@ -14,5 +14,6 @@ pub mod registry;
 pub mod schema;
 pub mod server;
 pub mod tools;
+pub mod uploads;
 pub mod v8json;
 pub mod vectordb;

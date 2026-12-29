@@ -1137,6 +1137,20 @@ impl OAuth {
         self.revoke(&mut st, |g| g.paperless_token == token);
     }
 
+    pub(crate) fn grant_active(&self, key: &str) -> bool {
+        let Some(id) = key.strip_prefix("oauth:") else {
+            return false;
+        };
+        let now = self.now();
+        self.0
+            .state
+            .lock()
+            .unwrap()
+            .refresh
+            .values()
+            .any(|entry| entry.expires > now && entry.grant.lock().unwrap().id == id)
+    }
+
     pub fn resolve(&self, headers: &HeaderMap) -> Option<Credential> {
         if let Some(t) = bearer_token(headers) {
             if t.is_empty() {

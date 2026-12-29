@@ -84,6 +84,7 @@ pub fn check_tool_selection(ctx: Ctx) -> Result<(), String> {
 }
 
 pub struct Shared {
+    pub uploads: Arc<crate::uploads::Uploads>,
     pub config: Arc<Config>,
     pub pool: Arc<ClientPool>,
     pub embeddings: Option<Arc<Embeddings>>,
@@ -91,7 +92,13 @@ pub struct Shared {
 
 impl Shared {
     pub fn ctx_for(&self, token: &str) -> Ctx {
+        self.session_ctx(token, None)
+    }
+
+    fn session_ctx(&self, token: &str, grant: Option<String>) -> Ctx {
         Ctx::new(CtxInner {
+            uploads: self.uploads.clone(),
+            grant,
             client: self.pool.client_for(token),
             admin: self.pool.admin.clone(),
             config: self.config.clone(),
@@ -210,7 +217,8 @@ impl PaperlessServer {
                     .and_then(|p| p.extensions.get::<Credential>())
                     .cloned()
                     .ok_or_else(|| ErrorData::internal_error("Missing session credential", None))?;
-                let built = Arc::new(Built::new(shared.ctx_for(&credential.token)));
+                let grant = credential.oauth.then_some(credential.key);
+                let built = Arc::new(Built::new(shared.session_ctx(&credential.token, grant)));
                 Ok(cell.get_or_init(|| built).clone())
             }
         }

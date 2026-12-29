@@ -30,6 +30,7 @@ pub struct Config {
     pub allowed_origins: Vec<String>,
     pub allowed_hosts: Vec<String>,
     pub oauth_enabled: bool,
+    pub upload_origin: Option<String>,
     pub toolsets: Vec<String>,
     pub read_only: bool,
     pub disabled_tools: Vec<String>,
@@ -154,6 +155,23 @@ impl Config {
             embeddings_enabled,
             allowed_origins: csv(get("MCP_ALLOWED_ORIGINS").as_deref()),
             allowed_hosts: csv(get("MCP_ALLOWED_HOSTS").as_deref()),
+            upload_origin: non_empty("MCP_PUBLIC_URL")
+                .and_then(|v| url::Url::parse(&v).ok())
+                .filter(|u| {
+                    u.path() == "/"
+                        && u.query().is_none()
+                        && u.fragment().is_none()
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                        && u.host().is_some()
+                        && (u.scheme() == "https"
+                            || (u.scheme() == "http"
+                                && matches!(
+                                    u.host_str(),
+                                    Some("localhost" | "127.0.0.1" | "[::1]")
+                                )))
+                })
+                .map(|u| u.origin().ascii_serialization()),
             oauth_enabled: !get("MCP_OAUTH_ISSUER")
                 .unwrap_or_default()
                 .trim()

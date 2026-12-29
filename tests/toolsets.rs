@@ -87,7 +87,10 @@ async fn local_file_tools_are_not_registered_over_the_http_transport() {
         .collect();
     assert!(present.is_empty(), "{present:?}");
     assert!(conn.has("upload_from_url"));
-    assert_eq!(conn.names.len(), sorted_known().len() - FILE_TOOLS.len());
+    assert_eq!(
+        conn.names.len(),
+        sorted_known().len() - FILE_TOOLS.len() - 1
+    );
 }
 
 #[test]
@@ -127,7 +130,9 @@ fn local_file_tools_cover_every_tool_that_reads_or_writes_the_local_disk() {
 #[tokio::test]
 async fn classifies_every_registered_tool_and_has_no_stale_entries() {
     let conn = connect(&[]).await;
-    assert_eq!(conn.names, sorted_known());
+    let mut expected = sorted_known();
+    expected.retain(|n| n != "create_upload_link");
+    assert_eq!(conn.names, expected);
     for tool in &conn.built.tools {
         let expected = annotations::lookup(&tool.name).unwrap_or_else(|| panic!("{}", tool.name));
         let a = tool
@@ -502,4 +507,32 @@ async fn check_tool_selection_passes_when_the_filters_leave_at_least_one_tool() 
 #[test]
 fn logs_every_tool_for_the_api_contract_check() {
     common::log_tools(&sorted_known());
+}
+
+#[tokio::test]
+async fn upload_link_requires_http_a_trusted_origin_and_write_access() {
+    let settings = [
+        ("MCP_TRANSPORT", "http"),
+        ("MCP_PUBLIC_URL", "https://mcp.example.org"),
+    ];
+    let conn = connect(&settings).await;
+    assert!(conn.has("create_upload_link"));
+    assert!(!conn.has("upload_document_base64"));
+    for filename in ["", "../a", "x\\a", "x\r\ny"] {
+        assert!(
+            conn.env
+                .call("create_upload_link", json!({"filename":filename}))
+                .await
+                .is_error
+        );
+    }
+    for extra in [
+        ("MCP_TRANSPORT", "stdio"),
+        ("PAPERLESS_READ_ONLY", "true"),
+        ("PAPERLESS_DISABLED_TOOLS", "create_upload_link"),
+        ("MCP_PUBLIC_URL", "http://insecure.example.org"),
+    ] {
+        let conn = connect(&[settings[0], settings[1], extra]).await;
+        assert!(!conn.has("create_upload_link"));
+    }
 }

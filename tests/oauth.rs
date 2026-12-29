@@ -290,7 +290,10 @@ impl Drop for Ctx {
 
 impl Ctx {
     async fn new() -> Self {
-        let env = common::Env::new().await;
+        Self::with_env(common::Env::new().await).await
+    }
+
+    async fn with_env(env: common::Env) -> Self {
         let idp = Arc::new(Mutex::new(Idp {
             login_status: 200,
             login_body: json!({"status": 200, "meta": {"access_token": "user-tok"}}),
@@ -2178,4 +2181,71 @@ fn reads_the_key_and_data_directory_from_the_environment() {
     .err()
     .unwrap();
     assert!(err.contains("at least 16"), "{err}");
+}
+
+#[tokio::test]
+async fn upload_link_honors_the_issuing_oauth_grant() {
+    let ctx = Ctx::with_env(
+        common::Env::with(&[
+            ("MCP_TRANSPORT", "http"),
+            ("MCP_PUBLIC_URL", "https://mcp.example.com"),
+        ])
+        .await,
+    )
+    .await;
+    let (_, tokens) = ctx.login().await;
+    let bearer = format!("Bearer {}", tok(&tokens, "access_token"));
+    let init = ctx.mcp(&[("Authorization", &bearer)]).await;
+    let headers = [
+        ("Authorization", bearer.as_str()),
+        ("mcp-session-id", init.h("mcp-session-id").unwrap()),
+    ];
+    mcp_post(
+        &ctx.http,
+        &ctx.base,
+        &headers,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    )
+    .await;
+    let link = || async {
+        let reply=mcp_post(&ctx.http,&ctx.base,&headers,r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create_upload_link","arguments":{"filename":"file.pdf"}}}"#).await;
+        let message = reply
+            .body
+            .lines()
+            .find_map(|line| {
+                serde_json::from_str::<Value>(line.strip_prefix("data:").unwrap_or(line).trim())
+                    .ok()
+                    .filter(|v| v["result"].is_object())
+            })
+            .unwrap();
+        let result: Value =
+            serde_json::from_str(message["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        result["upload_url"]
+            .as_str()
+            .unwrap()
+            .replace("https://mcp.example.com", &ctx.base)
+    };
+    let post = |url: String| {
+        ctx.http
+            .post(url)
+            .header("Content-Type", "application/octet-stream")
+            .body("test")
+            .send()
+    };
+    ctx.env
+        .mock_json(
+            "POST",
+            "/api/documents/post_document/",
+            200,
+            json!("task-id"),
+        )
+        .await;
+    assert_eq!(post(link().await).await.unwrap().status(), 202);
+    let url = link().await;
+    ctx.oauth.revoke_paperless_token("user-tok");
+    assert_eq!(post(url).await.unwrap().status(), 410);
+    let sent = ctx.requests_to("/api/documents/post_document/").await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].headers["authorization"], "Token user-tok");
 }

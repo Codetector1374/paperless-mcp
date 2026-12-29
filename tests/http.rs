@@ -339,7 +339,6 @@ async fn local_file_tools_are_not_listed_over_http() {
         .collect();
     assert!(names.contains(&"get_status"));
     assert!(names.contains(&"list_documents"));
-    assert!(names.contains(&"upload_document_base64"));
     for tool in paperless_mcp::annotations::LOCAL_FILE_TOOLS {
         assert!(!names.contains(&tool), "{tool}");
     }
@@ -432,10 +431,34 @@ async fn hosts_outside_the_allowlist_are_blocked() {
     assert_eq!(ok.status().as_u16(), 200);
 }
 
+const PUBLIC: &str = "https://mcp.example.org";
+
+async fn upload_link(live: &Live, sid: &str) -> String {
+    let r = live.post(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"create_upload_link","arguments":{"filename":"receipt.pdf","title":"Receipt","tags":[4,9]}}}),
+        Some("alice"),Some(sid)).await;
+    let data: Value =
+        serde_json::from_str(r.body["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(data["max_bytes"], 64 * 1024 * 1024);
+    assert_eq!(data["expires_in_seconds"], 600);
+    let url = data["upload_url"].as_str().unwrap();
+    assert!(url.starts_with("https://mcp.example.org/upload/"));
+    url.replacen(PUBLIC, &live.base, 1)
+}
+
+fn binary(live: &Live, url: &str) -> reqwest::RequestBuilder {
+    live.http
+        .post(url)
+        .header("Content-Type", "application/octet-stream")
+}
+
 #[tokio::test]
-async fn direct_upload_over_http_forwards_binary_and_metadata_with_session_token() {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    let live = start(&[("PAPERLESS_DISABLED_TOOLS", "upload_from_url")]).await;
+async fn upload_link_binds_metadata_and_caller_and_accepts_64_mib_once() {
+    let live = start(&[
+        ("MCP_PUBLIC_URL", PUBLIC),
+        ("PAPERLESS_DISABLED_TOOLS", "upload_from_url"),
+    ])
+    .await;
     let sid = live.initialize("alice").await;
     live.env
         .mock_json(
@@ -445,29 +468,43 @@ async fn direct_upload_over_http_forwards_binary_and_metadata_with_session_token
             json!("task-123"),
         )
         .await;
-    // Exercise the full file limit through both HTTP body readers.
+    let url = upload_link(&live, &sid).await;
+    assert_eq!(live.http.get(&url).send().await.unwrap().status(), 405);
+    assert_eq!(
+        live.http
+            .post(&url)
+            .body("wrong type")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        415
+    );
     let mut bytes = vec![0xff; 64 * 1024 * 1024];
     bytes[..6].copy_from_slice(b"%PDF-\0");
-    let res = live
-        .post(
-            &json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
-        "params":{"name":"upload_document_base64","arguments":{
-            "filename":"receipt.pdf","content_base64":STANDARD.encode(&bytes),
-            "title":"Receipt","tags":[4,9]}}}),
-            Some("alice"),
-            Some(&sid),
-        )
-        .await;
-    assert_eq!(res.status, 200);
-    assert!(res.body["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("task-123"));
-    let requests = live.env.server.received_requests().await.unwrap();
-    let upload = requests
-        .iter()
-        .find(|r| r.url.path() == "/api/documents/post_document/")
+    let res = binary(&live, &url)
+        .body(bytes.clone())
+        .send()
+        .await
         .unwrap();
+    assert_eq!(res.status(), 202);
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    assert_eq!(res.text().await.unwrap(), r#""task-123""#);
+    assert_eq!(
+        binary(&live, &url)
+            .body("replay")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        410
+    );
+    let requests = live.env.server.received_requests().await.unwrap();
+    let mut uploads = requests
+        .iter()
+        .filter(|r| r.url.path() == "/api/documents/post_document/");
+    let upload = uploads.next().unwrap();
+    assert!(uploads.next().is_none());
     assert_eq!(upload.headers["authorization"], "Token alice");
     let start = upload
         .body
@@ -485,4 +522,61 @@ async fn direct_upload_over_http_forwards_binary_and_metadata_with_session_token
     ] {
         assert!(fields.contains(field));
     }
+}
+
+#[tokio::test]
+async fn upload_link_rejects_empty_and_oversized_bodies_and_concurrent_replay() {
+    let live = start(&[("MCP_PUBLIC_URL", PUBLIC)]).await;
+    let sid = live.initialize("alice").await;
+    live.env
+        .mock_json("POST", "/api/documents/post_document/", 200, json!("ok"))
+        .await;
+    let url = upload_link(&live, &sid).await;
+    assert_eq!(binary(&live, &url).send().await.unwrap().status(), 400);
+    let url = upload_link(&live, &sid).await;
+    let chunks =
+        futures_util::stream::iter((0..65).map(|_| Ok::<_, std::io::Error>(vec![0; 1024 * 1024])));
+    assert_eq!(
+        binary(&live, &url)
+            .body(reqwest::Body::wrap_stream(chunks))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        413
+    );
+    let url = upload_link(&live, &sid).await;
+    let send = || binary(&live, &url).body("receipt").send();
+    let (a, b) = tokio::join!(send(), send());
+    let mut codes = [a.unwrap().status().as_u16(), b.unwrap().status().as_u16()];
+    codes.sort();
+    assert_eq!(codes, [202, 410]);
+    assert_eq!(
+        live.env
+            .requests()
+            .await
+            .iter()
+            .filter(|r| r.path == "/api/documents/post_document/")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn upload_link_expires_after_ten_minutes() {
+    let live = start(&[("MCP_PUBLIC_URL", PUBLIC)]).await;
+    let sid = live.initialize("alice").await;
+    let url = upload_link(&live, &sid).await;
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(601)).await;
+    tokio::time::resume();
+    assert_eq!(
+        binary(&live, &url)
+            .body("receipt")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        410
+    );
 }

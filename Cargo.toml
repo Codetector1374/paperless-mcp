@@ -34,7 +34,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 
 [dev-dependencies]
 wiremock = "0.6"
-tokio = { version = "1", features = ["process"] }
+tokio = { version = "1", features = ["process", "test-util"] }
 tempfile = "3"
 
 [profile.release]

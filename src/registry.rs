@@ -14,6 +14,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 pub struct CtxInner {
+    pub uploads: Arc<crate::uploads::Uploads>,
+    pub grant: Option<String>,
     pub client: PaperlessClient,
     pub admin: PaperlessClient,
     pub config: Arc<Config>,

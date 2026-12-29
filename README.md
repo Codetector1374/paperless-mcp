@@ -189,7 +189,7 @@ Version 1.10 is a Rust rewrite (see [Why Rust](#why-rust) for what it saves). To
 | Category            | Tools                                                                                                                                                                                                 |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Search              | `search_documents`, `search_autocomplete`                                                                                                                                                             |
-| Documents           | `list_documents`, `get_document`, `get_documents`, `download_document`, `update_document`, `delete_document`, `upload_document`, `upload_document_base64`                                                                       |
+| Documents           | `list_documents`, `get_document`, `get_documents`, `download_document`, `update_document`, `delete_document`, `upload_document`, `create_upload_link`                                                                       |
 | Document details    | `get_document_metadata`, `get_document_suggestions`, `get_document_notes`, `add_document_note`, `delete_document_note`, `get_document_history`, `get_document_thumbnail`                              |
 | Bulk operations     | `bulk_edit_documents`, `bulk_set_object_permissions`, `get_next_asn`, `get_selection_data`, `bulk_download_documents`                                                                                 |
 | Storage path tools  | `test_storage_path`                                                                                                                                                                                   |
@@ -378,15 +378,23 @@ restricted compared to stdio:
 
 - The tools that read or write local files (`upload_document`,
   `upload_document_version`, `bulk_download_documents`, `extract_document_pages`)
-  are not registered. Use `upload_document_base64` to upload directly from a client
-  that can encode files, or `upload_from_url` for a remote URL.
-- `upload_document_base64` takes a plain `filename` and `content_base64` (standard
-  padded base64, no whitespace or data URL prefix, up to 64 MiB decoded). It accepts
-  the same optional metadata as `upload_document`. Check the returned task ID with
-  `list_tasks` to confirm import. Client message limits may be smaller.
+  are not registered. To send a local file from an agent with HTTP access, set
+  `MCP_PUBLIC_URL` to the server's HTTPS origin (HTTP is allowed on localhost)
+  and route `POST /upload/*` to the same server as `/mcp`.
+- Call `create_upload_link` with a plain `filename` and the optional metadata
+  supported by `upload_document`. POST the raw file to the returned `upload_url`
+  with `Content-Type: application/octet-stream`. The link authorizes one document
+  up to 64 MiB under the caller's account. No Paperless or MCP token is needed on
+  this request. A 202 response contains the Paperless task result. Use `list_tasks`
+  to verify import before retrying an uncertain submission.
+- Treat the URL as a secret. Redact upload paths in proxy logs. A link expires
+  after 10 minutes, on server restart, or on OAuth grant revocation. The first
+  binary POST consumes it even if the transfer fails. Links are held in memory,
+  so deployments with multiple replicas need routing to the issuing instance.
+  Disable the tool with `PAPERLESS_DISABLED_TOOLS=create_upload_link`.
 - `upload_from_url` refuses URLs that point at private, loopback or link-local
   addresses, so it cannot be used to reach services on the server's network.
-- Request bodies are limited to 4 MiB during initialization and 88 MiB in a session. At most 1000 sessions are kept; idle ones
+- MCP JSON request bodies are limited to 4 MiB. At most 1000 sessions are kept; idle ones
   expire after 24 hours and the least recently used is dropped when the limit is
   reached (clients re-initialize transparently).
 

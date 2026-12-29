@@ -2,7 +2,7 @@ use crate::config::Config;
 use crate::oauth::{Credential, OAuth};
 use crate::paperless::client::PaperlessClient;
 use crate::server::{PaperlessServer, Shared};
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use indexmap::IndexMap;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -19,8 +19,7 @@ pub struct HttpLimits {
 }
 
 pub const DEFAULT_HTTP_LIMITS: HttpLimits = HttpLimits {
-    // Allow a 64 MiB document after base64 expansion plus JSON and metadata.
-    max_body_bytes: 88 * 1024 * 1024,
+    max_body_bytes: 4 * 1024 * 1024,
     max_sessions: 1000,
     session_idle_ms: 24 * 60 * 60 * 1000,
 };
@@ -84,7 +83,7 @@ pub struct HttpState {
 
 type Resp = Response<Body>;
 
-fn json_error(status: u16, message: &str) -> Resp {
+pub(crate) fn json_error(status: u16, message: &str) -> Resp {
     let mut r = Response::new(Body::from(
         serde_json::to_string(&json!({"error": message})).unwrap_or_default(),
     ));
@@ -322,15 +321,11 @@ fn sdk_check(method: &Method, headers: &HeaderMap, body: &[u8], has_session: boo
     }
 }
 
-fn unbatch(bytes: Bytes) -> Bytes {
-    // Avoid parsing and allocating another copy of a large single upload.
-    if !bytes.trim_ascii_start().starts_with(b"[") {
-        return bytes;
-    }
+fn unbatch(bytes: Vec<u8>) -> Vec<u8> {
     match serde_json::from_slice::<Value>(&bytes) {
-        Ok(Value::Array(mut a)) if a.len() == 1 => serde_json::to_vec(&a.remove(0))
-            .map(Bytes::from)
-            .unwrap_or(bytes),
+        Ok(Value::Array(mut a)) if a.len() == 1 => {
+            serde_json::to_vec(&a.remove(0)).unwrap_or(bytes)
+        }
         _ => bytes,
     }
 }
@@ -404,7 +399,7 @@ impl BodyError {
     }
 }
 
-async fn read_body(headers: &HeaderMap, body: Body, max: usize) -> Result<Bytes, BodyError> {
+async fn read_body(headers: &HeaderMap, body: Body, max: usize) -> Result<Vec<u8>, BodyError> {
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
@@ -418,7 +413,7 @@ async fn read_body(headers: &HeaderMap, body: Body, max: usize) -> Result<Bytes,
     if !bytes.is_empty() && serde_json::from_slice::<Value>(&bytes).is_err() {
         return Err(BodyError::Invalid);
     }
-    Ok(bytes)
+    Ok(bytes.to_vec())
 }
 
 async fn verify_token(client: &PaperlessClient) -> Result<(), Resp> {
@@ -545,6 +540,9 @@ impl HttpState {
         if !host_allowed(&self.config, host.as_deref()) {
             return json_error(403, "Host not allowed");
         }
+        if req.uri().path().starts_with("/upload/") {
+            return self.shared.uploads.redeem(req, self.oauth.as_ref()).await;
+        }
         let raw_target = req
             .uri()
             .path_and_query()
@@ -637,9 +635,7 @@ impl HttpState {
         } else if let Err(r) = verify_token(&client).await {
             return r;
         }
-        // Initialization never needs an upload payload.
-        let max = self.limits.max_body_bytes.min(4 * 1024 * 1024);
-        let bytes = match read_body(&parts.headers, body, max).await {
+        let bytes = match read_body(&parts.headers, body, self.limits.max_body_bytes).await {
             Ok(b) => b,
             Err(e) => return e.response(),
         };

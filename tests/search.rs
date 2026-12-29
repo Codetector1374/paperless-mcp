@@ -59,6 +59,7 @@ impl Fixture {
             .upsert_document(3, "C", "h3", &[0.1, 0.2, 0.6])
             .unwrap();
         let shared = Arc::new(Shared {
+            uploads: Default::default(),
             config: env.config.clone(),
             pool: env.shared.pool.clone(),
             embeddings: Some(embeddings.clone()),
@@ -237,6 +238,7 @@ async fn sync_embeddings_indexes_changed_documents_and_removes_deleted_ones() {
 async fn semantic_search_without_embeddings_reports_an_error() {
     let f = Fixture::new().await;
     let shared = Shared {
+        uploads: Default::default(),
         config: f.env.config.clone(),
         pool: f.env.shared.pool.clone(),
         embeddings: None,
