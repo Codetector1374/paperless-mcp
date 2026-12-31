@@ -252,9 +252,22 @@ pub fn register(r: &mut Registry) {
 
     r.tool(
         "update_document",
-        r#"Update a document's metadata"#,
+        r#"Update a document's metadata, owner, or sharing permissions"#,
         object(vec![
             ("id", number().describe(r#"Document ID"#)),
+            (
+                "owner",
+                number()
+                    .nullable()
+                    .optional()
+                    .describe("Owner user ID, or null to make the document unowned (visible to everyone)"),
+            ),
+            (
+                "set_permissions",
+                super::permissions::set_permissions().describe(
+                    "Replace sharing permissions. Include all users and groups that should retain view or change access.",
+                ),
+            ),
             ("title", string().optional()),
             (
                 "correspondent",

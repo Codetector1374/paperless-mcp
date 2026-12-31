@@ -43,6 +43,51 @@ async fn update_document_omits_ocr_content_from_the_response() {
         .await;
     assert!(!res.is_error, "{}", res.text);
     assert_eq!(parse(&res.text), json!({"id": 5, "title": "New"}));
+    assert_eq!(env.requests().await[0].json(), json!({"title": "New"}));
+}
+
+#[tokio::test]
+async fn update_document_patches_owner_and_sharing() {
+    let env = Env::new().await;
+    env.mock_json("PATCH", "/api/documents/5/", 200, json!({"id": 5}))
+        .await;
+    let permissions = json!({
+        "view": {"users": [8], "groups": [2]},
+        "change": {"users": [8], "groups": []}
+    });
+    let res = env
+        .call(
+            "update_document",
+            json!({
+                "id": 5, "owner": 7, "set_permissions": permissions
+            }),
+        )
+        .await;
+    assert!(!res.is_error, "{}", res.text);
+    assert_eq!(
+        env.requests().await[0].json(),
+        json!({
+            "owner": 7, "set_permissions": permissions
+        })
+    );
+}
+
+#[tokio::test]
+async fn update_document_can_clear_owner_and_sharing_independently() {
+    let env = Env::new().await;
+    env.mock_json("PATCH", "/api/documents/5/", 200, json!({"id": 5}))
+        .await;
+    let empty = json!({"users": [], "groups": []});
+    for patch in [
+        json!({"owner": null}),
+        json!({"set_permissions": {"view": empty, "change": empty}}),
+    ] {
+        let mut args = patch.clone();
+        args["id"] = json!(5);
+        let res = env.call("update_document", args).await;
+        assert!(!res.is_error, "{}", res.text);
+        assert_eq!(env.requests().await.last().unwrap().json(), patch);
+    }
 }
 
 #[tokio::test]

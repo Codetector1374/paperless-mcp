@@ -220,7 +220,9 @@ Version 1.10 is a Rust rewrite (see [Why Rust](#why-rust) for what it saves). To
 >
 > Saved views, users/groups, workflows, and OCR templates support read + create + update only — no delete tools (use the Paperless web UI to delete). User management covers accounts and group membership; it does not set per-document permissions. Notes support add and delete only (no edit), so there is no note-editing tool.
 >
-> The `update_*` tools for tags, correspondents, document types, storage paths, saved views, and custom fields accept `owner` and `set_permissions` (`{ view, change }` → `{ users, groups }`) to share objects. `bulk_set_object_permissions` sets owner/permissions on many tags, correspondents, document types, or storage paths in one call (saved views and custom fields are not supported by the bulk endpoint — share those individually).
+> The `update_*` tools for documents, tags, correspondents, document types, storage paths, saved views, and custom fields accept `owner` and `set_permissions` (`{ view, change }` → `{ users, groups }`) to share objects. For example, `update_document` accepts `{"id":5,"owner":7,"set_permissions":{"view":{"users":[8],"groups":[2]},"change":{"users":[8],"groups":[]}}}`. Include the full sharing list when setting permissions. Setting `owner` to `null` makes the document unowned and visible to everyone. Omit either field to leave it unchanged.
+
+> `bulk_set_object_permissions` sets owner/permissions on many tags, correspondents, document types, or storage paths in one call (saved views and custom fields are not supported by the bulk endpoint — share those individually).
 
 ### Extended Tools
 

@@ -1,3 +1,4 @@
+use super::permissions::set_permissions;
 use crate::prelude::*;
 
 fn png_size(data: &[u8]) -> Option<(u32, u32)> {
@@ -42,35 +43,6 @@ fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
 
 fn image_size(data: &[u8]) -> Option<(u32, u32)> {
     png_size(data).or_else(|| jpeg_size(data))
-}
-
-fn set_permissions() -> S {
-    object(vec![
-        (
-            "view",
-            object(vec![
-                ("users", array(number()).optional().describe(r#"User IDs"#)),
-                (
-                    "groups",
-                    array(number()).optional().describe(r#"Group IDs"#),
-                ),
-            ])
-            .optional(),
-        ),
-        (
-            "change",
-            object(vec![
-                ("users", array(number()).optional().describe(r#"User IDs"#)),
-                (
-                    "groups",
-                    array(number()).optional().describe(r#"Group IDs"#),
-                ),
-            ])
-            .optional(),
-        ),
-    ])
-    .optional()
-    .describe(r#"Grant view (read) and change (edit) access to users and groups"#)
 }
 
 fn zone() -> S {

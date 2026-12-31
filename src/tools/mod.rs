@@ -3,6 +3,7 @@ pub mod core;
 pub mod documents;
 pub mod helpers;
 pub mod mail;
+mod permissions;
 pub mod prompts;
 pub mod resources;
 pub mod search;
